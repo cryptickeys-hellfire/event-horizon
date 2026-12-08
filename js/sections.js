@@ -120,26 +120,58 @@ export function createM87(canvas) {
   img.src = 'https://upload.wikimedia.org/wikipedia/commons/thumb/4/4f/Black_hole_-_Messier_87_crop_max_res.jpg/1280px-Black_hole_-_Messier_87_crop_max_res.jpg';
   const sample = document.createElement('canvas'), sctx = sample.getContext('2d', { willReadFrequently: true });
   let ok = false, data = null, p = 0, last = -1, tainted = false;
-  img.onload = () => { ok = true; sample.width = sample.height = 200; sctx.drawImage(img, 0, 0, 200, 200); try { data = sctx.getImageData(0, 0, 200, 200).data; } catch (e) { tainted = true; } last = -1; };
+  let W = 0, H = 0, dpr = 1, photo = null;
+  // one offscreen dot layer, re-rendered only when the (integer) cell size changes
+  const dots = document.createElement('canvas'); let dotsCell = 0;
+  // Size the backing store only when the element actually changes size (not every frame).
+  function fit() {
+    const r = canvas.getBoundingClientRect(), d = Math.min(devicePixelRatio, 2);
+    if (!r.width || (r.width === W && r.height === H && d === dpr)) return false;
+    W = r.width; H = r.height; dpr = d;
+    canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+    dotsCell = 0; photo = null; last = -1; return true;
+  }
+  new ResizeObserver(() => { if (fit()) draw(); }).observe(canvas);
+  // Pre-scale the 1280px photo once to the canvas size so the crossfade is a cheap blit.
+  function getPhoto() {
+    if (photo) return photo;
+    photo = document.createElement('canvas'); photo.width = canvas.width; photo.height = canvas.height;
+    photo.getContext('2d').drawImage(img, 0, 0, photo.width, photo.height); return photo;
+  }
+  // Dots batched into one path per quantised colour (a few dozen fills instead of thousands).
+  function layer(cell) {
+    if (cell === dotsCell) return dots;
+    const c = dots; c.width = canvas.width; c.height = canvas.height;   // resizing also clears it
+    const g = c.getContext('2d'); g.scale(dpr, dpr);
+    const n = Math.floor(W / cell), buckets = new Map();
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+      const sx = Math.floor((x + 0.5) / n * 200), sy = Math.floor((y + 0.5) / n * 200), i = (sy * 200 + sx) * 4;
+      const R = data[i], Gc = data[i + 1], Bc = data[i + 2], l = (R * 0.3 + Gc * 0.59 + Bc * 0.11) / 255;
+      if (l < 0.03) continue;
+      const key = `rgb(${Math.min(255, R * 1.3) & ~7},${Math.min(255, Gc * 1.3) & ~7},${Bc & ~7})`;
+      let path = buckets.get(key); if (!path) buckets.set(key, path = new Path2D());
+      const cx = (x + 0.5) * cell, cy = (y + 0.5) * cell, rad = cell * (0.1 + 0.42 * Math.sqrt(l));
+      path.moveTo(cx + rad, cy); path.arc(cx, cy, rad, 0, Math.PI * 2);
+    }
+    buckets.forEach((path, col) => { g.fillStyle = col; g.fill(path); });
+    dotsCell = cell; return c;
+  }
+  img.onload = () => {
+    ok = true; sample.width = sample.height = 200; sctx.drawImage(img, 0, 0, 200, 200);
+    try { data = sctx.getImageData(0, 0, 200, 200).data; } catch (e) { tainted = true; }
+    fit(); last = -1;
+  };
   function draw() {
-    if (!ok || Math.abs(p - last) < 0.002) return; last = p;
-    const r = canvas.getBoundingClientRect(), dpr = Math.min(devicePixelRatio, 2);
-    canvas.width = r.width * dpr; canvas.height = r.height * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const w = r.width, h = r.height;
-    ctx.fillStyle = '#000'; ctx.fillRect(0, 0, w, h);
+    if (!ok || !W || Math.abs(p - last) < 0.002) return; last = p;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = '#000'; ctx.fillRect(0, 0, canvas.width, canvas.height);
     const sharp = clamp((p - 0.55) / 0.35);
     if (data && sharp < 1) {
-      const cell = 4 + (1 - clamp(p / 0.55)) * 22;
-      const n = Math.floor(w / cell);
-      for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
-        const sx = Math.floor((x + 0.5) / n * 200), sy = Math.floor((y + 0.5) / n * 200), i = (sy * 200 + sx) * 4;
-        const R = data[i], Gc = data[i + 1], Bc = data[i + 2], l = (R * 0.3 + Gc * 0.59 + Bc * 0.11) / 255;
-        if (l < 0.03) continue;
-        ctx.fillStyle = `rgb(${Math.min(255, R * 1.3)},${Math.min(255, Gc * 1.3)},${Bc})`;
-        ctx.beginPath(); ctx.arc((x + 0.5) * cell, (y + 0.5) * cell, cell * (0.1 + 0.42 * Math.sqrt(l)), 0, 7); ctx.fill();
-      }
+      // integer cell sizes keep the cache small; the photo crossfade hides the finest steps
+      const cell = Math.max(6, Math.round(4 + (1 - clamp(p / 0.55)) * 22));
+      ctx.drawImage(layer(cell), 0, 0);
     }
-    if (sharp > 0 || tainted) { ctx.globalAlpha = tainted ? 1 : sharp; ctx.drawImage(img, 0, 0, w, h); ctx.globalAlpha = 1; }
+    if (sharp > 0 || tainted) { ctx.globalAlpha = tainted ? 1 : sharp; ctx.drawImage(getPhoto(), 0, 0); ctx.globalAlpha = 1; }
   }
   return { set(v) { p = v; draw(); } };
 }
