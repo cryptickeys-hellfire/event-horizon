@@ -1,0 +1,9 @@
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+# local reference material (screen recordings etc.)
+refs/
+*.mp4
+*.mov
