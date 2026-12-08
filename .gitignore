@@ -7,3 +7,5 @@ Thumbs.db
 refs/
 *.mp4
 *.mov
+
+.vercel
